@@ -1,0 +1,73 @@
+============================================================
+STATISTICAL ANALYSIS: P1-Adaptive vs. B1-Fixed-Heavy
+============================================================
+
+--- faithfulness ---
+  Adaptive mean:    0.0924 ± 0.2515
+  Fixed-Heavy mean: 0.1629 ± 0.3100
+  Change:           -43.30%
+  Paired t-test:    t=-6.1337, p=1.7489e-09
+  Holm-adjusted p:  8.7443e-09
+  Paired Cohen's d: -0.2743
+  95% CI (diff):    [-0.0921, -0.0476]
+  Significant after Holm correction (α=0.05): YES
+
+--- answer_relevancy ---
+  Adaptive mean:    0.2205 ± 0.2769
+  Fixed-Heavy mean: 0.1828 ± 0.2736
+  Change:           +20.64%
+  Paired t-test:    t=3.0422, p=2.4725e-03
+  Holm-adjusted p:  4.9450e-03
+  Paired Cohen's d: 0.1360
+  95% CI (diff):    [0.0161, 0.0643]
+  Significant after Holm correction (α=0.05): YES
+
+--- context_precision ---
+  Adaptive mean:    0.0753 ± 0.1728
+  Fixed-Heavy mean: 0.0963 ± 0.1834
+  Change:           -21.75%
+  Paired t-test:    t=-4.5979, p=5.4160e-06
+  Holm-adjusted p:  1.6248e-05
+  Paired Cohen's d: -0.2056
+  95% CI (diff):    [-0.0296, -0.0125]
+  Significant after Holm correction (α=0.05): YES
+
+--- context_recall ---
+  Adaptive mean:    0.1634 ± 0.3215
+  Fixed-Heavy mean: 0.2340 ± 0.3675
+  Change:           -30.16%
+  Paired t-test:    t=-6.0375, p=3.0589e-09
+  Holm-adjusted p:  1.2236e-08
+  Paired Cohen's d: -0.2700
+  95% CI (diff):    [-0.0915, -0.0500]
+  Significant after Holm correction (α=0.05): YES
+
+--- wall_time_seconds ---
+  Adaptive mean:    5.2749 ± 4.0636
+  Fixed-Heavy mean: 10.9680 ± 4.5896
+  Change:           -51.91%
+  Paired t-test:    t=-21.2822, p=5.3308e-72
+  Holm-adjusted p:  3.7316e-71
+  Paired Cohen's d: -0.9518
+  95% CI (diff):    [-6.1717, -5.2093]
+  Significant after Holm correction (α=0.05): YES
+
+--- cpu_time_seconds ---
+  Adaptive mean:    0.1526 ± 0.1924
+  Fixed-Heavy mean: 0.4275 ± 0.2201
+  Change:           -64.30%
+  Paired t-test:    t=-20.4664, p=4.8275e-68
+  Holm-adjusted p:  2.8965e-67
+  Paired Cohen's d: -0.9153
+  95% CI (diff):    [-0.3017, -0.2513]
+  Significant after Holm correction (α=0.05): YES
+
+--- memory_peak_mb ---
+  Adaptive mean:    32.2427 ± 22.3386
+  Fixed-Heavy mean: 32.4741 ± 15.7422
+  Change:           -0.71%
+  Paired t-test:    t=-0.1956, p=8.4503e-01
+  Holm-adjusted p:  8.4503e-01
+  Paired Cohen's d: -0.0087
+  95% CI (diff):    [-2.4128, 2.2183]
+  Significant after Holm correction (α=0.05): NO

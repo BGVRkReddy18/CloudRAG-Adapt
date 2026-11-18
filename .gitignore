@@ -9,11 +9,9 @@ build/
 venv/
 .venv/
 
-# Data & models (large files — don't commit to git)
+# Data (large raw datasets — don't commit to git)
 data/
 index/
-models/
-results/
 
 # OS
 .DS_Store
@@ -28,5 +26,12 @@ Thumbs.db
 # Docker
 ollama-data/
 
-# Experiment outputs and generated figures
-results*/
+# Intermediate/backup results (keep results_final_500 for webapp)
+results/
+results_pilot_20/
+results_backup_70/
+results_final_200/
+
+# Keep these for webapp deployment:
+# !results_final_500/
+# !models/
