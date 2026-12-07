@@ -1,160 +1,116 @@
-# CloudRAG-Adapt
+# 🔀 CloudRAG-Adapt
 
-**Query-Complexity-Aware Retrieval Depth Routing for Resource-Efficient Cloud-Deployed RAG Pipelines**
+**Query-complexity-aware retrieval for RAG: spend heavy retrieval only on questions that need it.**
 
----
+🔗 **Live demo:** _add your Streamlit link here after deploying_
 
-## Overview
+Most RAG systems run the same pipeline for every question. A simple question like
+*"What is the capital of Japan?"* gets the same retrieval, reranking and multi-step
+reasoning as a hard multi-hop question, which wastes time and API calls.
 
-CloudRAG-Adapt is a research framework that demonstrates how adaptive query routing in Retrieval-Augmented Generation (RAG) pipelines can reduce cloud resource consumption while maintaining answer quality. Instead of applying expensive heavy retrieval to every query, a lightweight complexity classifier routes queries to the appropriate retrieval depth:
+CloudRAG-Adapt puts a small, fast classifier in front of the pipeline. It estimates how
+complex a question is and sends it to one of four retrieval depths:
 
-| Complexity | Bundle | Retrieval | Reranker | Multi-Query |
-|-----------|--------|-----------|----------|-------------|
-| SIMPLE | Direct | None | No | No |
-| MODERATE | Light | Top-3 | No | No |
-| COMPLEX | Medium | Top-5 | Yes (→ top-3) | No |
-| MULTI_HOP | Heavy | Top-10 | Yes (→ top-5) | Yes |
+| Predicted complexity | Route | What happens | LLM calls |
+|---|---|---|---|
+| Simple | **Direct** | No retrieval; the LLM answers from its own knowledge | 1 |
+| Moderate | **Light** | Top-3 passages from a FAISS index | 1 |
+| Complex | **Medium** | Top-5 passages → cross-encoder reranks to best 3 | 1 |
+| Multi-hop | **Heavy** | LLM splits the question into sub-questions → top-10 each → rerank to best 5 | 2 |
 
-## Research Contribution
+## What the demo shows
 
-1. **Primary**: First empirical study linking RAG retrieval depth routing to actual containerized resource consumption (CPU, memory, latency)
-2. **Secondary**: Open-source benchmarking framework for quality-resource Pareto analysis
-3. **Tertiary**: Practical guidelines for adaptive routing in cloud RAG deployments
+- **Adaptive mode:** the predicted complexity and confidence, the chosen route, the answer, the passages used, and time per step.
+- **Compare mode:** the same question through adaptive routing and the always-heavy pipeline, side by side: time, LLM calls and answers.
+- **Manual mode:** force any retrieval depth and see how the answer changes.
+- Example questions come with the dataset's expected answer, so you can check correctness.
+- **Pipeline view:** the five steps (classify → split → retrieve → rerank → generate) light up only when the route uses them, with the time for each.
+- **Session history:** every question you ask, its route, time, LLM calls and whether it matched the expected answer.
 
-## Quick Start
+## Architecture
 
-### Prerequisites
-
-- Python 3.10+
-- [Ollama](https://ollama.ai/) installed and running
-- ~8GB disk space for datasets and models
-
-### Setup
-
-```bash
-# 1. Create virtual environment
-python -m venv venv
-source venv/bin/activate
-
-# 2. Install dependencies
-pip install -r requirements.txt
-python -m spacy download en_core_web_sm
-
-# 3. Pull LLM model via Ollama
-ollama pull phi3:mini      # For 8GB RAM MacBook Air
-# OR
-ollama pull mistral:7b-instruct-v0.3-q4_0  # For 16GB RAM
+```mermaid
+flowchart LR
+    Q[User question] --> C[Complexity classifier<br/>spaCy features + logistic regression]
+    C -->|Simple| D[Direct]
+    C -->|Moderate| L[Light: top-3]
+    C -->|Complex| M[Medium: top-5 + rerank]
+    C -->|Multi-hop| H[Heavy: decompose + top-10 + rerank]
+    L & M & H --> R[(FAISS index<br/>all-MiniLM-L6-v2)]
+    D & L & M & H --> G[LLM<br/>Groq gpt-oss-20b or local Ollama]
+    G --> A[Answer + sources + timings]
 ```
 
-### Run the Pipeline
+## Tech stack
 
-```bash
-# Step-by-step
-python main.py prepare            # Download NQ-Open + HotpotQA, label by complexity
-python main.py index              # Build FAISS vector index
-python main.py train-classifier   # Train complexity classifier
-python main.py smoke-test         # Quick validation (5 queries × 4 bundles)
-python main.py run-experiments    # Full experiment suite (all baselines + adaptive)
-python main.py analyze            # Generate figures, tables, statistical report
+| Part | Tool |
+|---|---|
+| Complexity classifier | 10 hand-crafted features (length, named entities, question word, comparison/reasoning words, clauses), spaCy, logistic regression (scikit-learn for training, NumPy at inference) |
+| Embeddings & search | sentence-transformers `all-MiniLM-L6-v2`, FAISS (cosine / inner product) |
+| Reranker | cross-encoder `ms-marco-MiniLM-L6-v2` |
+| LLM | Groq API `openai/gpt-oss-20b` (demo) · Ollama `phi3:mini` (local research runs) |
+| App & hosting | Streamlit, Streamlit Community Cloud |
+| Data | HotpotQA (multi-hop) and NQ-Open (single-hop); 5,000 Wikipedia passages indexed |
 
-# Or all at once
-python main.py run-all
-
-# Quick test with limited queries
-python main.py run-experiments --limit 20
-```
-
-## Project Structure
+## Project structure
 
 ```
 CloudRAG-Adapt/
-├── main.py                    # CLI entry point (8 commands)
-├── requirements.txt           # Python dependencies
-├── Dockerfile                 # Container image for the app
-├── docker-compose.yml         # Full containerized setup
-├── monitoring/
-│   └── prometheus.yml         # Prometheus scrape config
+├── webapp/streamlit_app.py   # the live demo
+├── app_data/                 # what the demo needs: FAISS index, passages, classifier.json, example questions
 ├── src/
-│   ├── __init__.py
-│   ├── config.py              # Central configuration
-│   ├── data_preparation.py    # Dataset download, corpus extraction, labeling
-│   ├── indexer.py             # FAISS vector store (build, save, load, search)
-│   ├── classifier.py          # Query complexity classifier (logistic regression)
-│   ├── router.py              # Routes queries → bundles (Adaptive, Random, Oracle)
-│   ├── rag_pipeline.py        # 4 retrieval bundles (direct/light/medium/heavy)
-│   ├── monitor.py             # CPU, memory, latency measurement (psutil)
-│   ├── evaluator.py           # RAGAS-style quality metrics (local, no API)
-│   ├── experiment_runner.py   # Orchestrates all experiments
-│   └── analysis.py            # Figures, Pareto fronts, statistical tests, LaTeX
-├── data/                      # Downloaded datasets (auto-created)
-├── index/                     # FAISS index files (auto-created)
-├── models/                    # Trained classifier (auto-created)
-└── results/                   # Experiment CSVs + figures (auto-created)
+│   ├── classifier.py         # complexity classifier (train with sklearn, run with NumPy)
+│   ├── router.py             # complexity → route (adaptive, random, oracle routers)
+│   ├── rag_pipeline.py       # the four retrieval depths
+│   ├── llm.py                # Groq / Ollama client with clear error handling
+│   ├── indexer.py            # FAISS vector store
+│   ├── data_preparation.py   # dataset download, corpus, complexity labels
+│   ├── evaluator.py, monitor.py, experiment_runner.py, analysis.py   # research experiments
+├── main.py                   # CLI for the research pipeline
+└── scripts/export_classifier.py
 ```
 
-## Experiments
-
-| ID | Name | Description |
-|----|------|-------------|
-| B1 | Fixed-Heavy | All queries → heavy retrieval (upper bound quality) |
-| B2 | Fixed-Medium | All queries → medium retrieval |
-| B3 | Fixed-Light | All queries → light retrieval |
-| B4 | Direct | All queries → no retrieval (lower bound resources) |
-| P1 | **Adaptive** | Classifier-based routing (proposed method) |
-| P2 | Oracle | Ground-truth complexity routing (upper bound) |
-| A1 | Random | Random bundle assignment (ablation) |
-
-## Metrics
-
-**Quality (RAGAS-style)**:
-- Answer Relevancy, Context Precision, Context Recall, Faithfulness
-
-**Resource**:
-- CPU time (seconds), Memory peak (MB), Wall time (seconds)
-
-**Analysis**:
-- Quality-Resource Pareto front
-- Component latency breakdown
-- Paired t-tests with bootstrap 95% CI and Cohen's d
-
-## Docker Deployment (for Paper)
+## Run locally
 
 ```bash
-# Start containerized setup with monitoring
-docker-compose up -d
-
-# Pull the LLM model inside the Ollama container
-docker exec cloudrag-ollama ollama pull phi3:mini
-
-# Run experiments inside the app container
-docker exec cloudrag-app python main.py run-all
+pip install -r webapp/requirements.txt
+cp .streamlit/secrets.toml.example .streamlit/secrets.toml   # then add your Groq API key
+streamlit run webapp/streamlit_app.py
 ```
 
-## Hardware Requirements
+To use a local model instead of Groq: install [Ollama](https://ollama.com), run `ollama pull phi3:mini`,
+and set `LLM_PROVIDER = "ollama"` in `secrets.toml`.
 
-| Component | Minimum (8GB RAM) | Recommended (16GB RAM) |
-|-----------|-------------------|----------------------|
-| LLM | phi3:mini (~2.5GB) | mistral:7b-q4 (~5GB) |
-| Embedding | all-MiniLM-L6-v2 (~80MB) | Same |
-| Reranker | ms-marco-MiniLM-L6-v2 (~80MB) | Same |
-| FAISS Index | ~200MB (5K docs) | Same |
+See [DEPLOY.md](DEPLOY.md) for the full step-by-step guide, including deployment.
 
-## Target Venues
+## Research pipeline
 
-- IEEE International Conference on Cloud Computing (IEEE CLOUD)
-- ACM/IEEE Utility and Cloud Computing (UCC)
-- Springer Journal of Cloud Computing (JoCCC)
-- MDPI AI / IEEE Access (backup)
+The research side runs controlled experiments: four fixed-depth baselines, adaptive routing,
+an oracle router and a random router, measuring answer-quality proxies, latency and CPU time.
 
-## Citation
-
-```bibtex
-@article{cloudrag-adapt-2026,
-  title={CloudRAG-Adapt: Query-Complexity-Aware Retrieval Depth Routing
-         for Resource-Efficient Cloud-Deployed RAG Pipelines},
-  year={2026}
-}
+```bash
+pip install -r requirements.txt
+python main.py prepare            # download NQ-Open + HotpotQA, label complexity
+python main.py index              # build the FAISS index
+python main.py train-classifier
+python main.py run-experiments --limit 50
+python main.py analyze
 ```
+
+### Research status and known limitations
+
+I'm listing these openly; fixing them is the next step of the research:
+
+- **No exact-match/F1 metric yet.** Quality was measured with similarity-based proxies only.
+- **Corpus coverage.** The 5,000-passage index holds the supporting passages for only part of the
+  evaluation questions, so retrieval often had nothing useful to find. (The demo's example
+  questions are chosen from the 525 HotpotQA questions that *are* fully covered.)
+- **Labels follow the dataset.** Complexity labels come from heuristics and HotpotQA metadata,
+  so they largely separate NQ from HotpotQA rather than measuring the cheapest route that answers correctly.
+- **Train/test overlap.** The classifier was trained on all labelled queries, including the evaluation set.
+- **Resource measurement** covers the Python process only; the Ollama LLM server was a separate process.
+
+The earlier results dashboard is archived in `webapp/old_dashboard/` for reference.
 
 ## License
 

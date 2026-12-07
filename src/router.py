@@ -8,7 +8,7 @@ to retrieval depth bundles (direct/light/medium/heavy).
 import time
 import random
 import logging
-from typing import List, Dict, Optional
+from typing import Any, List, Dict, Optional
 
 from src.classifier import QueryComplexityClassifier
 
@@ -29,7 +29,7 @@ class QueryRouter:
     def __init__(self, classifier: QueryComplexityClassifier):
         self.classifier = classifier
 
-    def route(self, query: str) -> Dict[str, any]:
+    def route(self, query: str) -> Dict[str, Any]:
         """
         Route a query to a retrieval bundle.
 
@@ -37,8 +37,7 @@ class QueryRouter:
             Dict with 'bundle', 'complexity', 'confidence', 'routing_time_ms'
         """
         t0 = time.perf_counter()
-        complexity = self.classifier.predict(query)
-        probas = self.classifier.predict_proba(query)
+        complexity, probas = self.classifier.predict_with_proba(query)
         routing_time = (time.perf_counter() - t0) * 1000  # ms
 
         bundle = self.COMPLEXITY_TO_BUNDLE.get(complexity, "medium")
@@ -78,7 +77,7 @@ class RandomRouter:
     def __init__(self, seed: int = 42):
         self._rng = random.Random(seed)
 
-    def route(self, query: str) -> Dict[str, any]:
+    def route(self, query: str) -> Dict[str, Any]:
         bundle = self._rng.choice(self.BUNDLES)
         return {
             "bundle": bundle,
@@ -104,7 +103,7 @@ class OracleRouter:
         """
         self.labels = labels
 
-    def route(self, query: str) -> Dict[str, any]:
+    def route(self, query: str) -> Dict[str, Any]:
         complexity = self.labels.get(query, "MODERATE")
         bundle = self.COMPLEXITY_TO_BUNDLE.get(complexity, "medium")
         return {

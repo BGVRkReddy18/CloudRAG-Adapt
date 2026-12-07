@@ -1,506 +1,411 @@
 """
-CloudRAG-Adapt — Home / Overview Page
-Entry point for the Streamlit multi-page dashboard.
+CloudRAG-Adapt — live demo.
+
+Ask a question. A small classifier estimates how complex it is and picks a
+retrieval depth (direct / light / medium / heavy). The app shows the route,
+the pipeline steps, the passages used, the answer and the time each step took.
+"Compare" runs the same question through adaptive routing and the always-heavy
+pipeline side by side.
+
+Run locally from the project root:
+    streamlit run webapp/streamlit_app.py
 """
 
-import streamlit as st
+import os
+import sys
+import time
+import json
+import random
+from datetime import datetime
+from pathlib import Path
+
 import pandas as pd
-import plotly.graph_objects as go
+import streamlit as st
 
-# ── Page config (must be first Streamlit call) ──────────────────────────────
-st.set_page_config(
-    page_title="CloudRAG-Adapt",
-    page_icon="🧠",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-# ── Custom CSS ──────────────────────────────────────────────────────────────
-st.markdown("""
-<style>
-/* ── Global ─────────────────────────────────────────────── */
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap');
+from src.config import CloudRAGConfig  # noqa: E402
+from src.llm import LLMClient, LLMError, RateLimitError  # noqa: E402
+import ui  # noqa: E402
 
-html, body, [class*="css"] {
-    font-family: 'Inter', sans-serif;
-}
+APP_DATA = ROOT / "app_data"
+MAX_QUESTION_CHARS = 300
+MAX_QUESTIONS_PER_MINUTE = 6  # per browser session; protects the free API quota
+GITHUB_URL = "https://github.com/BGVRkReddy18/CloudRAG-Adapt"
 
-/* ── Hero ────────────────────────────────────────────────── */
-.hero-container {
-    text-align: center;
-    padding: 2.5rem 1rem 1.5rem;
-}
-.hero-title {
-    font-size: 3.2rem;
-    font-weight: 800;
-    background: linear-gradient(135deg, #1E88E5, #64B5F6, #00BFA5);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    margin-bottom: 0.3rem;
-    letter-spacing: -1px;
-}
-.hero-tagline {
-    font-size: 1.25rem;
-    color: #90CAF9;
-    font-weight: 500;
-    margin-bottom: 1.2rem;
-}
-.hero-abstract {
-    max-width: 820px;
-    margin: 0 auto;
-    font-size: 1.02rem;
-    color: #B0BEC5;
-    line-height: 1.7;
-}
+st.set_page_config(page_title="CloudRAG-Adapt · Adaptive RAG demo", page_icon="🔀", layout="wide")
+ui.inject_css()
 
-/* ── Metric cards ────────────────────────────────────────── */
-.metric-card {
-    background: linear-gradient(145deg, #1A1C23, #232630);
-    border: 1px solid #2A2D37;
-    border-radius: 16px;
-    padding: 1.8rem 1.2rem;
-    text-align: center;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.35);
-    transition: transform 0.2s, box-shadow 0.2s;
-}
-.metric-card:hover {
-    transform: translateY(-4px);
-    box-shadow: 0 12px 40px rgba(30, 136, 229, 0.18);
-}
-.metric-value {
-    font-size: 2.6rem;
-    font-weight: 800;
-    margin-bottom: 0.2rem;
-}
-.metric-label {
-    font-size: 1.05rem;
-    font-weight: 600;
-    color: #E0E0E0;
-    margin-bottom: 0.5rem;
-}
-.metric-detail {
-    font-size: 0.82rem;
-    color: #78909C;
-    line-height: 1.5;
-}
-.green  { color: #00E676; }
-.blue   { color: #42A5F5; }
-.purple { color: #CE93D8; }
 
-/* ── Section headers ─────────────────────────────────────── */
-.section-header {
-    font-size: 1.55rem;
-    font-weight: 700;
-    color: #E3F2FD;
-    margin: 2.5rem 0 0.8rem;
-    padding-bottom: 0.4rem;
-    border-bottom: 2px solid #1E88E5;
-    display: inline-block;
-}
+# ─────────────────────────────────────────
+#  Settings and secrets
+# ─────────────────────────────────────────
 
-/* ── Routing table ───────────────────────────────────────── */
-.routing-table {
-    width: 100%;
-    border-collapse: separate;
-    border-spacing: 0;
-    border-radius: 12px;
-    overflow: hidden;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
-}
-.routing-table thead th {
-    background: linear-gradient(135deg, #1E88E5, #1565C0);
-    color: #fff;
-    padding: 14px 18px;
-    font-weight: 600;
-    font-size: 0.92rem;
-    text-transform: uppercase;
-    letter-spacing: 0.5px;
-}
-.routing-table tbody td {
-    padding: 13px 18px;
-    border-bottom: 1px solid #2A2D37;
-    color: #CFD8DC;
-    font-size: 0.93rem;
-}
-.routing-table tbody tr {
-    background: #1A1C23;
-    transition: background 0.15s;
-}
-.routing-table tbody tr:hover {
-    background: #232630;
-}
-.routing-table tbody tr:last-child td {
-    border-bottom: none;
-}
-.badge {
-    display: inline-block;
-    padding: 3px 10px;
-    border-radius: 6px;
-    font-size: 0.8rem;
-    font-weight: 600;
-}
-.badge-green  { background: rgba(0,230,118,0.15); color: #00E676; }
-.badge-blue   { background: rgba(66,165,245,0.15); color: #42A5F5; }
-.badge-orange { background: rgba(255,167,38,0.15); color: #FFA726; }
-.badge-red    { background: rgba(239,83,80,0.15);  color: #EF5350; }
-.check  { color: #00E676; }
-.cross  { color: #78909C; }
+def _setting(name: str, default: str = "") -> str:
+    """Read a setting from Streamlit secrets first, then environment variables."""
+    try:
+        if name in st.secrets:
+            return str(st.secrets[name])
+    except Exception:  # no secrets file — fine when running locally with env vars
+        pass
+    return os.environ.get(name, default)
 
-/* ── Contribution cards ──────────────────────────────────── */
-.contrib-card {
-    background: linear-gradient(145deg, #1A1C23, #232630);
-    border: 1px solid #2A2D37;
-    border-radius: 14px;
-    padding: 1.5rem;
-    box-shadow: 0 4px 20px rgba(0, 0, 0, 0.25);
-    height: 100%;
-}
-.contrib-card h4 {
-    color: #64B5F6;
-    margin: 0 0 0.6rem;
-    font-size: 1.05rem;
-}
-.contrib-card p {
-    color: #B0BEC5;
-    font-size: 0.93rem;
-    line-height: 1.6;
-    margin: 0;
-}
 
-/* ── Footer ──────────────────────────────────────────────── */
-.footer {
-    text-align: center;
-    padding: 2rem 0 1rem;
-    margin-top: 3rem;
-    border-top: 1px solid #2A2D37;
-    color: #546E7A;
-    font-size: 0.85rem;
-    line-height: 1.8;
-}
-.footer a {
-    color: #42A5F5;
-    text-decoration: none;
-}
+PROVIDER = _setting("LLM_PROVIDER", "groq").lower()
+MODEL = _setting("LLM_MODEL", "openai/gpt-oss-20b" if PROVIDER == "groq" else "phi3:mini")
+API_KEY = _setting("GROQ_API_KEY")
+OLLAMA_URL = _setting("OLLAMA_BASE_URL", "http://localhost:11434")
 
-/* ── Sidebar ─────────────────────────────────────────────── */
-section[data-testid="stSidebar"] {
-    background: linear-gradient(180deg, #0E1117, #151920);
-}
-.sidebar-title {
-    font-size: 1.5rem;
-    font-weight: 800;
-    background: linear-gradient(135deg, #1E88E5, #00BFA5);
-    -webkit-background-clip: text;
-    -webkit-text-fill-color: transparent;
-    margin-bottom: 0.1rem;
-}
-.sidebar-subtitle {
-    font-size: 0.82rem;
-    color: #78909C;
-    line-height: 1.5;
-    margin-bottom: 1rem;
-}
-.sidebar-nav-label {
-    font-size: 0.78rem;
-    color: #546E7A;
-    text-transform: uppercase;
-    letter-spacing: 1px;
-    font-weight: 600;
-    margin-top: 1.5rem;
-}
 
-/* ── Hide default Streamlit elements for cleaner look ──── */
-#MainMenu {visibility: hidden;}
-header {visibility: hidden;}
-footer {visibility: hidden;}
-</style>
-""", unsafe_allow_html=True)
+def make_config() -> CloudRAGConfig:
+    cfg = CloudRAGConfig()
+    cfg.llm.provider = PROVIDER
+    cfg.llm.model_name = MODEL
+    cfg.llm.base_url = OLLAMA_URL
+    cfg.llm.request_timeout = 60
+    return cfg
 
-# ── Sidebar ─────────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────
+#  Cached resources (loaded once per server)
+# ─────────────────────────────────────────
+
+@st.cache_resource(show_spinner="Loading the embedding model…")
+def load_embedder():
+    from sentence_transformers import SentenceTransformer
+    return SentenceTransformer(CloudRAGConfig().embedding.model_name, device="cpu")
+
+
+@st.cache_resource(show_spinner="Loading the vector index…")
+def load_vector_store():
+    from src.indexer import VectorStore
+    vs = VectorStore(index_dir=str(APP_DATA))
+    vs.load()
+    vs._model = load_embedder()  # share one embedding model
+    return vs
+
+
+@st.cache_resource(show_spinner="Loading the complexity classifier…")
+def load_router():
+    from src.classifier import QueryComplexityClassifier
+    from src.router import QueryRouter
+    clf = QueryComplexityClassifier()
+    clf.load_json(str(APP_DATA / "classifier.json"))
+    clf._get_nlp()  # load spaCy now, not during the first question
+    return QueryRouter(clf)
+
+
+@st.cache_resource(show_spinner="Loading the reranker…")
+def load_reranker():
+    from sentence_transformers import CrossEncoder
+    return CrossEncoder(CloudRAGConfig().reranker.model_name, device="cpu")
+
+
+class LazyReranker:
+    """Loads the cross-encoder only when a medium/heavy question needs it."""
+
+    def predict(self, pairs):
+        return load_reranker().predict(pairs)
+
+
+@st.cache_data(show_spinner=False)
+def load_examples():
+    with open(APP_DATA / "demo_questions.json", encoding="utf-8") as f:
+        return json.load(f)["questions"]
+
+
+@st.cache_data(show_spinner=False)
+def count_passages() -> int:
+    with open(APP_DATA / "metadata.json", encoding="utf-8") as f:
+        return len(json.load(f))
+
+
+# ─────────────────────────────────────────
+#  Running a question
+# ─────────────────────────────────────────
+
+@st.cache_data(show_spinner=False, ttl=24 * 3600, max_entries=500)
+def _run_bundle_cached(question: str, bundle: str, provider: str, model: str) -> dict:
+    """Run one question through one bundle. Cached, so repeats cost no API calls."""
+    from src.rag_pipeline import RAGPipeline
+    llm = LLMClient(provider=provider, model=model, timeout=60,
+                    base_url=OLLAMA_URL, api_key=API_KEY or None)
+    pipeline = RAGPipeline(load_vector_store(), config=make_config(),
+                           llm_client=llm, reranker=LazyReranker(), fallback_to_llm=True)
+    t0 = time.perf_counter()
+    res = pipeline.process_query(question, bundle)
+    res["total_time"] = time.perf_counter() - t0
+    res["docs"] = [{k: d.get(k) for k in ("title", "text", "score", "rerank_score")} for d in res["docs"]]
+    res.pop("contexts", None)
+    return res
+
+
+def run_bundle(question: str, bundle: str) -> dict:
+    t0 = time.perf_counter()
+    res = dict(_run_bundle_cached(question, bundle, PROVIDER, MODEL))
+    res["cached"] = (time.perf_counter() - t0) < 0.05 and res["total_time"] > 0.05
+    return res
+
+
+def allow_request() -> bool:
+    """Simple per-session limit so one visitor cannot use up the free API quota."""
+    now = time.time()
+    recent = [t for t in st.session_state.get("req_times", []) if now - t < 60]
+    if len(recent) >= MAX_QUESTIONS_PER_MINUTE:
+        st.session_state["req_times"] = recent
+        return False
+    recent.append(now)
+    st.session_state["req_times"] = recent
+    return True
+
+
+def memory_mb() -> float:
+    try:
+        import psutil
+        return psutil.Process(os.getpid()).memory_info().rss / (1024 * 1024)
+    except Exception:
+        return float("nan")
+
+
+def log_history(question: str, mode: str, res: dict, expected, route=None, heavy=None):
+    st.session_state.setdefault("history", []).insert(0, {
+        "Time": datetime.now().strftime("%H:%M:%S"),
+        "Question": question,
+        "Mode": mode,
+        "Complexity": (route or {}).get("complexity", "—").replace("_", "-").title() if route else "—",
+        "Route": ui.ROUTES[res["bundle"]]["name"],
+        "Seconds": round(res["total_time"], 2),
+        "LLM calls": res["llm_calls"],
+        "Answer source": "Model knowledge" if res.get("fallback") else ("Documents" if res.get("docs") else "Model (direct)"),
+        "Heavy seconds": round(heavy["total_time"], 2) if heavy else None,
+        "Matches expected": (ui.answer_matches(res["answer"], expected) if expected else None),
+    })
+
+
+# ─────────────────────────────────────────
+#  Rendering a stored result
+# ─────────────────────────────────────────
+
+def render_single(r: dict):
+    res, route = r["res"], r.get("route")
+    ui.kpis(res, route)
+    ui.pipeline(res, route)
+    left, right = st.columns([3, 2], gap="medium")
+    with left:
+        ui.answer_card(res, r.get("expected"))
+    with right:
+        if route:
+            ui.complexity_levels(route)
+        else:
+            ui.html(f'<div class="card"><div class="card-title">Route</div>{ui.route_pill(res["bundle"])}'
+                    f'<p class="muted" style="margin-top:8px">{ui.ROUTES[res["bundle"]]["desc"]}</p></div>')
+    ui.sources(res.get("docs", []))
+
+
+def render_compare(r: dict):
+    res_a, res_h, route = r["res"], r["heavy"], r["route"]
+    if res_a["bundle"] == "heavy":
+        st.info("The classifier chose the heavy route for this question, so adaptive and always-heavy are the same run.")
+    else:
+        ui.compare_summary(res_a, res_h)
+    ui.complexity_levels(route)
+    left, right = st.columns(2, gap="medium")
+    for col, title, res, rt, fixed in ((left, "Adaptive", res_a, route, None),
+                                       (right, "Always heavy", res_h, None, "always heavy")):
+        with col:
+            ui.column_heading(title, res["bundle"])
+            ui.kpis(res, rt, fixed_label=fixed)
+            ui.pipeline(res, rt, compact=True)
+            ui.answer_card(res, r.get("expected"))
+            ui.sources(res.get("docs", []))
+
+
+# ─────────────────────────────────────────
+#  Page
+# ─────────────────────────────────────────
+
+examples = load_examples()
+expected_by_q = {e["question"]: e["answer"] for e in examples}
+
+ui.hero(count_passages(), len(examples), f"{MODEL} · {PROVIDER.title()}")
+
+if not (APP_DATA / "classifier.json").exists():
+    st.error("app_data/classifier.json is missing. Run `python scripts/export_classifier.py` once (see DEPLOY.md).")
+    st.stop()
+if PROVIDER == "groq" and not API_KEY:
+    st.error("GROQ_API_KEY is not set. Add it to `.streamlit/secrets.toml` (local) or the app's Secrets (Streamlit Cloud).")
+    st.stop()
+
+tab_ask, tab_how, tab_hist, tab_about = st.tabs(["💬  Ask", "🧭  How it works", "🕘  Session history", "ℹ️  About"])
+
+# ── Ask ───────────────────────────────────────
+with tab_ask:
+    if "question" not in st.session_state:
+        st.session_state["question"] = examples[5]["question"] if len(examples) > 5 else ""
+
+    def _pick_random():
+        st.session_state["question"] = random.choice(examples)["question"]
+
+    def _pick_example():
+        choice = st.session_state.get("example_choice")
+        if choice and choice != "—":
+            st.session_state["question"] = choice
+
+    with st.container(border=True):
+        mode = st.radio(
+            "Mode",
+            ["Adaptive", "Compare with always-heavy", "Choose depth manually"],
+            horizontal=True,
+            help="Adaptive: the classifier picks the route. Compare: runs adaptive and the heavy pipeline side by side. "
+                 "Manual: you pick the route.",
+        )
+        c1, c2 = st.columns([5, 1])
+        with c1:
+            st.selectbox("Example questions — each has a known answer from the dataset",
+                         ["—"] + [e["question"] for e in examples[:80]],
+                         key="example_choice", on_change=_pick_example)
+        with c2:
+            st.write("")
+            st.write("")
+            st.button("🎲 Random", on_click=_pick_random, help="Load a random example question")
+
+        manual_bundle = None
+        if mode == "Choose depth manually":
+            manual_bundle = st.select_slider("Retrieval depth", options=list(ui.ROUTES), value="medium",
+                                             format_func=lambda b: ui.ROUTES[b]["name"])
+
+        q_col, b_col = st.columns([5, 1])
+        with q_col:
+            st.text_input("Your question", key="question", max_chars=MAX_QUESTION_CHARS,
+                          placeholder="e.g. Were Scott Derrickson and Ed Wood of the same nationality?")
+        with b_col:
+            st.write("")
+            st.write("")
+            ask = st.button("Ask  →", type="primary")
+
+    if ask:
+        question = (st.session_state.get("question") or "").strip()
+        if not question:
+            st.warning("Please type a question.")
+        elif not allow_request():
+            st.warning(f"Limit of {MAX_QUESTIONS_PER_MINUTE} questions per minute reached — this keeps the free API "
+                       "quota available for everyone. Please wait a moment.")
+        else:
+            expected = expected_by_q.get(question)
+            try:
+                if mode == "Choose depth manually":
+                    with st.spinner(f"Running the {ui.ROUTES[manual_bundle]['name'].lower()} pipeline…"):
+                        res = run_bundle(question, manual_bundle)
+                    st.session_state["last"] = {"kind": "single", "res": res, "route": None, "expected": expected}
+                    log_history(question, "Manual", res, expected)
+                else:
+                    with st.spinner("Classifying the question…"):
+                        route = load_router().route(question)
+                    chosen = route["bundle"]
+                    if mode == "Adaptive":
+                        with st.spinner(f"{route['complexity'].replace('_', '-').title()} → running the "
+                                        f"{ui.ROUTES[chosen]['name'].lower()} pipeline…"):
+                            res = run_bundle(question, chosen)
+                        st.session_state["last"] = {"kind": "single", "res": res, "route": route, "expected": expected}
+                        log_history(question, "Adaptive", res, expected, route=route)
+                    else:
+                        with st.spinner("Running adaptive and heavy pipelines…"):
+                            res_a = run_bundle(question, chosen)
+                            res_h = res_a if chosen == "heavy" else run_bundle(question, "heavy")
+                        st.session_state["last"] = {"kind": "compare", "res": res_a, "heavy": res_h,
+                                                    "route": route, "expected": expected}
+                        log_history(question, "Compare", res_a, expected, route=route, heavy=res_h)
+            except RateLimitError as e:
+                wait = f"about {int(e.retry_after) + 1} seconds" if e.retry_after else "a minute"
+                st.warning(f"The free LLM quota is busy right now. Please try again in {wait}.")
+            except LLMError as e:
+                st.error(f"The LLM call failed: {e}")
+
+    last = st.session_state.get("last")
+    if not last:
+        ui.empty_state()
+    elif last["kind"] == "compare":
+        render_compare(last)
+    else:
+        render_single(last)
+
+# ── How it works ──────────────────────────────
+with tab_how:
+    ui.how_it_works()
+
+# ── Session history ───────────────────────────
+with tab_hist:
+    hist = st.session_state.get("history", [])
+    if not hist:
+        ui.html('<div class="empty">Questions you ask in this session will appear here.</div>')
+    else:
+        df = pd.DataFrame(hist)
+        n = len(df)
+        routes = df["Route"].value_counts()
+        m1, m2, m3, m4 = st.columns(4)
+        m1.metric("Questions", n)
+        m2.metric("Average time", f"{df['Seconds'].mean():.2f}s")
+        m3.metric("LLM calls", int(df["LLM calls"].sum()))
+        checked = df["Matches expected"].dropna()
+        m4.metric("Matched expected answer", f"{int(checked.sum())}/{len(checked)}" if len(checked) else "—")
+        st.caption("Routes used: " + " · ".join(f"{r} {c}" for r, c in routes.items()))
+        st.dataframe(
+            df, hide_index=True,
+            column_config={
+                "Question": st.column_config.TextColumn(width="large"),
+                "Seconds": st.column_config.NumberColumn(format="%.2f"),
+                "Heavy seconds": st.column_config.NumberColumn(format="%.2f", help="Compare mode only"),
+                "Matches expected": st.column_config.CheckboxColumn(help="Only for example questions"),
+            },
+        )
+        if st.button("Clear history"):
+            st.session_state["history"] = []
+            st.rerun()
+
+# ── About ─────────────────────────────────────
+with tab_about:
+    a, b = st.columns([3, 2], gap="large")
+    with a:
+        st.markdown("#### About this project")
+        st.markdown(
+            "CloudRAG-Adapt comes from my M.Tech research on making RAG pipelines cheaper to run in the cloud. "
+            "The idea: most questions don't need the most expensive retrieval pipeline, so predict the "
+            "question's complexity first and choose the retrieval depth to match."
+        )
+        st.markdown("#### What's honest to know")
+        st.markdown(
+            "- The demo uses **Groq** (`" + MODEL + "`) so it can run on free hosting; the original experiments "
+            "used **phi3:mini on Ollama**.\n"
+            "- The knowledge base is **5,000 Wikipedia passages** from HotpotQA. Questions on other topics may get "
+            "*\"I don't have enough information\"* unless they are simple enough to answer directly.\n"
+            "- Timings come from shared hosting and vary between runs; they illustrate the trade-off, they are not "
+            "benchmark results.\n"
+            "- The complexity labels used for training are heuristic. Improving them is the next research step "
+            "(see the README)."
+        )
+    with b:
+        st.markdown("#### Tech stack")
+        st.markdown(
+            "| Part | Tool |\n|---|---|\n"
+            "| Classifier | spaCy features + logistic regression |\n"
+            "| Embeddings | all-MiniLM-L6-v2 |\n"
+            "| Vector search | FAISS |\n"
+            "| Reranker | ms-marco-MiniLM-L6-v2 |\n"
+            f"| LLM | {MODEL} ({PROVIDER.title()}) |\n"
+            "| App | Streamlit |"
+        )
+        st.link_button("View code on GitHub", GITHUB_URL)
+
+# ── Sidebar ───────────────────────────────────
 with st.sidebar:
-    st.markdown('<div class="sidebar-title">🧠 CloudRAG-Adapt</div>', unsafe_allow_html=True)
-    st.markdown(
-        '<div class="sidebar-subtitle">Query-Complexity-Aware<br>Retrieval Depth Routing</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown("---")
-    st.markdown(
-        "[![GitHub](https://img.shields.io/badge/GitHub-Repository-1E88E5?style=for-the-badge&logo=github)]"
-        "(https://github.com/BGVRkReddy18/CloudRAG-Adapt)"
-    )
-    st.markdown(
-        '<div class="sidebar-nav-label">📂 Navigation</div>',
-        unsafe_allow_html=True,
-    )
-    st.markdown(
-        "Use the sidebar pages to explore **performance analysis**, "
-        "**statistical tests**, **live classifier demo**, and more.",
-    )
-
-# ── Hero section ────────────────────────────────────────────────────────────
-st.markdown(
-    """
-    <div class="hero-container">
-        <div class="hero-title">CloudRAG-Adapt</div>
-        <div class="hero-tagline">
-            Query-Complexity-Aware Retrieval Depth Routing for Cost-Efficient Cloud RAG
-        </div>
-        <div class="hero-abstract">
-            CloudRAG-Adapt introduces an adaptive retrieval-depth routing framework that
-            classifies incoming queries by complexity and assigns a tailored retrieval
-            bundle — from zero-retrieval direct answering to heavy multi-hop pipelines —
-            eliminating wasted compute on simple queries while preserving answer quality
-            for complex ones. Evaluated on 500 queries across 7 pipeline configurations,
-            the system demonstrates substantial latency and resource savings with
-            competitive relevancy.
-        </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-st.markdown("")
-
-# ── Key metrics ─────────────────────────────────────────────────────────────
-col1, col2, col3 = st.columns(3, gap="large")
-
-with col1:
-    st.markdown(
-        """
-        <div class="metric-card">
-            <div class="metric-value green">52%</div>
-            <div class="metric-label">Latency Reduction</div>
-            <div class="metric-detail">
-                P1-Adaptive <b>5.27 s</b> vs B1-Fixed-Heavy <b>10.97 s</b><br>
-                wall-time per query (mean)
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with col2:
-    st.markdown(
-        """
-        <div class="metric-card">
-            <div class="metric-value blue">64%</div>
-            <div class="metric-label">CPU Savings</div>
-            <div class="metric-detail">
-                P1-Adaptive <b>0.15 s</b> vs B1-Fixed-Heavy <b>0.43 s</b><br>
-                CPU time per query (mean)
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with col3:
-    st.markdown(
-        """
-        <div class="metric-card">
-            <div class="metric-value purple">20%</div>
-            <div class="metric-label">Better Relevancy</div>
-            <div class="metric-detail">
-                P1-Adaptive <b>0.22</b> vs B1-Fixed-Heavy <b>0.18</b><br>
-                answer_relevancy score (mean)
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-st.markdown("")
-
-# ── System Architecture — Plotly Sankey ─────────────────────────────────────
-st.markdown('<div class="section-header">⚙️ System Architecture</div>', unsafe_allow_html=True)
-
-# Node indices: 0=Query, 1=Classifier, 2=SIMPLE, 3=MODERATE, 4=COMPLEX, 5=MULTI_HOP,
-#               6=Direct, 7=Light, 8=Medium, 9=Heavy, 10=Answer
-labels = [
-    "Query",        # 0
-    "Classifier",   # 1
-    "SIMPLE",       # 2
-    "MODERATE",     # 3
-    "COMPLEX",      # 4
-    "MULTI_HOP",    # 5
-    "Direct",       # 6
-    "Light",        # 7
-    "Medium",       # 8
-    "Heavy",        # 9
-    "Answer",       # 10
-]
-
-node_colors = [
-    "#42A5F5",  # Query
-    "#1E88E5",  # Classifier
-    "#00E676",  # SIMPLE
-    "#66BB6A",  # MODERATE
-    "#FFA726",  # COMPLEX
-    "#EF5350",  # MULTI_HOP
-    "#00E676",  # Direct
-    "#66BB6A",  # Light
-    "#FFA726",  # Medium
-    "#EF5350",  # Heavy
-    "#CE93D8",  # Answer
-]
-
-link_colors = [
-    "rgba(66,165,245,0.3)",   # Query → Classifier
-    "rgba(0,230,118,0.3)",    # Classifier → SIMPLE
-    "rgba(102,187,106,0.3)",  # Classifier → MODERATE
-    "rgba(255,167,38,0.3)",   # Classifier → COMPLEX
-    "rgba(239,83,80,0.3)",    # Classifier → MULTI_HOP
-    "rgba(0,230,118,0.3)",    # SIMPLE → Direct
-    "rgba(102,187,106,0.3)",  # MODERATE → Light
-    "rgba(255,167,38,0.3)",   # COMPLEX → Medium
-    "rgba(239,83,80,0.3)",    # MULTI_HOP → Heavy
-    "rgba(0,230,118,0.25)",   # Direct → Answer
-    "rgba(102,187,106,0.25)", # Light → Answer
-    "rgba(255,167,38,0.25)",  # Medium → Answer
-    "rgba(239,83,80,0.25)",   # Heavy → Answer
-]
-
-fig = go.Figure(go.Sankey(
-    arrangement="snap",
-    node=dict(
-        pad=28,
-        thickness=28,
-        line=dict(color="#0E1117", width=1),
-        label=labels,
-        color=node_colors,
-    ),
-    link=dict(
-        source=[0, 1, 1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9],
-        target=[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 10, 10],
-        value= [4, 1, 1, 1, 1, 1, 1, 1, 1, 1,  1,  1,  1],
-        color=link_colors,
-    ),
-))
-
-fig.update_layout(
-    font=dict(size=13, color="#E0E0E0", family="Inter, sans-serif"),
-    paper_bgcolor="rgba(0,0,0,0)",
-    plot_bgcolor="rgba(0,0,0,0)",
-    height=400,
-    margin=dict(l=30, r=30, t=20, b=20),
-)
-
-st.plotly_chart(fig, use_container_width=True)
-
-# ── Routing Table ───────────────────────────────────────────────────────────
-st.markdown('<div class="section-header">🗺️ Routing Configuration</div>', unsafe_allow_html=True)
-
-routing_html = """
-<table class="routing-table">
-<thead>
-    <tr>
-        <th>Complexity</th>
-        <th>Bundle</th>
-        <th>Retrieval</th>
-        <th>Reranker</th>
-        <th>Multi-Query</th>
-    </tr>
-</thead>
-<tbody>
-    <tr>
-        <td><span class="badge badge-green">SIMPLE</span></td>
-        <td>Direct</td>
-        <td>None</td>
-        <td><span class="cross">✗</span></td>
-        <td><span class="cross">✗</span></td>
-    </tr>
-    <tr>
-        <td><span class="badge badge-blue">MODERATE</span></td>
-        <td>Light</td>
-        <td>Top-3</td>
-        <td><span class="cross">✗</span></td>
-        <td><span class="cross">✗</span></td>
-    </tr>
-    <tr>
-        <td><span class="badge badge-orange">COMPLEX</span></td>
-        <td>Medium</td>
-        <td>Top-5</td>
-        <td><span class="check">✓</span> → top-3</td>
-        <td><span class="cross">✗</span></td>
-    </tr>
-    <tr>
-        <td><span class="badge badge-red">MULTI_HOP</span></td>
-        <td>Heavy</td>
-        <td>Top-10</td>
-        <td><span class="check">✓</span> → top-5</td>
-        <td><span class="check">✓</span></td>
-    </tr>
-</tbody>
-</table>
-"""
-
-st.markdown(routing_html, unsafe_allow_html=True)
-
-st.markdown("")
-
-# ── Research Contributions ──────────────────────────────────────────────────
-st.markdown('<div class="section-header">🎯 Research Contributions</div>', unsafe_allow_html=True)
-
-c1, c2, c3 = st.columns(3, gap="large")
-
-with c1:
-    st.markdown(
-        """
-        <div class="contrib-card">
-            <h4>🔀 Adaptive Routing Framework</h4>
-            <p>
-                A novel query-complexity classifier that routes each query to the
-                minimal retrieval bundle needed, replacing one-size-fits-all
-                pipelines with cost-aware, per-query decisions.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with c2:
-    st.markdown(
-        """
-        <div class="contrib-card">
-            <h4>📊 Comprehensive Benchmarking</h4>
-            <p>
-                Rigorous evaluation across 7 pipeline configurations and 500 queries
-                with RAGAS metrics, statistical significance tests, and
-                per-stage latency breakdowns.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-with c3:
-    st.markdown(
-        """
-        <div class="contrib-card">
-            <h4>☁️ Cloud-Cost Optimization</h4>
-            <p>
-                Demonstrates that adaptive retrieval depth can cut CPU time by 64%
-                and wall-clock latency by 52% while improving answer relevancy —
-                directly reducing cloud compute costs.
-            </p>
-        </div>
-        """,
-        unsafe_allow_html=True,
-    )
-
-# ── Footer ──────────────────────────────────────────────────────────────────
-st.markdown("")
-st.markdown(
-    """
-    <div class="footer">
-        <strong>CloudRAG-Adapt</strong> — Query-Complexity-Aware Retrieval Depth Routing for Cost-Efficient Cloud RAG<br>
-        B. G. V. R. Krishna Reddy &nbsp;|&nbsp;
-        <a href="https://github.com/BGVRkReddy18/CloudRAG-Adapt" target="_blank">GitHub Repository</a><br><br>
-        <em>If you use this work, please cite:</em><br>
-        <code style="color:#78909C; font-size: 0.8rem;">
-            Reddy, B.G.V.R.K. (2024). CloudRAG-Adapt: Query-Complexity-Aware Retrieval Depth Routing.
-        </code>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
+    st.markdown("### 🔀 CloudRAG-Adapt")
+    st.caption("Adaptive retrieval depth for RAG")
+    st.markdown("**Routes**")
+    for key in ui.ROUTES:
+        ui.html(f'<div style="margin:4px 0">{ui.route_pill(key)} '
+                f'<span class="muted" style="font-size:.8rem">{ui.ROUTES[key]["desc"]}</span></div>')
+    st.divider()
+    st.caption(f"Questions per minute (this session): {len(st.session_state.get('req_times', []))}/{MAX_QUESTIONS_PER_MINUTE}")
+    st.caption(f"App memory: {memory_mb():.0f} MB")

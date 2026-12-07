@@ -8,68 +8,73 @@ Implements 4 retrieval depth bundles:
   - Heavy:   Multi-query decomposition + top-10 retrieval + reranking (top-5)
 
 Each bundle records per-component timing for resource analysis.
+The LLM is reached through src/llm.py, so the same pipeline runs on local
+Ollama (research) or the Groq API (deployed web app).
 """
 
+import re
 import time
 import logging
 from typing import List, Dict, Any, Optional
 
-import requests
-
 from src.config import get_default_config, CloudRAGConfig
+from src.llm import LLMClient, client_from_config
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger(__name__)
+
+
+def _empty_timings() -> Dict[str, float]:
+    return {"classifier_time": 0.0, "retrieval_time": 0.0,
+            "rerank_time": 0.0, "decompose_time": 0.0, "generation_time": 0.0,
+            "fallback_time": 0.0}
+
+
+_REFUSAL_PATTERNS = [
+    r"\b(?:do not|don't|dont|doesn't|does not)\s+have\s+enough\s+information\b",
+    r"\bnot\s+enough\s+information\b",
+    r"\binsufficient\s+information\b",
+    r"\b(?:documents?|context)\s+(?:do|does)\s+not\s+(?:contain|mention|provide)\b",
+]
+
+
+def is_refusal(answer: str) -> bool:
+    """True if the grounded answer says the documents did not contain the answer."""
+    a = (answer or "").lower().replace("’", "'")
+    return any(re.search(p, a) for p in _REFUSAL_PATTERNS)
 
 
 class RAGPipeline:
     """
     RAG pipeline with 4 retrieval depth bundles.
 
-    Uses Ollama for LLM generation and an optional cross-encoder for reranking.
-    All timing is measured per-component for resource analysis.
+    Args:
+        vector_store: A VectorStore (src/indexer.py) with a loaded index.
+        config:       CloudRAGConfig. If None, uses default.
+        llm_client:   Optional LLMClient. If None, built from config.
+        reranker:     Optional preloaded sentence_transformers CrossEncoder.
+        fallback_to_llm: If True, when the retrieved documents do not contain
+                      the answer, ask the LLM again without documents and mark
+                      the answer as unverified (used by the web app). Off by
+                      default so research experiments stay strictly grounded.
     """
 
-    def __init__(self, vector_store, config: Optional[CloudRAGConfig] = None):
-        """
-        Args:
-            vector_store: A VectorStore instance (from indexer.py) with a loaded index.
-            config: CloudRAGConfig. If None, uses default.
-        """
+    def __init__(self, vector_store, config: Optional[CloudRAGConfig] = None,
+                 llm_client: Optional[LLMClient] = None, reranker=None,
+                 fallback_to_llm: bool = False):
         self.vector_store = vector_store
         self.config = config or get_default_config()
-        self._reranker = None
+        self.llm = llm_client or client_from_config(self.config.llm)
+        self._reranker = reranker
+        self.fallback_to_llm = fallback_to_llm
 
     # ─────────────────────────────────────────
-    #  LLM (Ollama) Interface
+    #  LLM
     # ─────────────────────────────────────────
 
     def _call_llm(self, prompt: str) -> str:
-        """Call Ollama's local API for text generation."""
-        url = f"{self.config.llm.base_url}/api/generate"
-        payload = {
-            "model": self.config.llm.model_name,
-            "prompt": prompt,
-            "stream": False,
-            "options": {
-                "temperature": self.config.llm.temperature,
-                "num_predict": self.config.llm.max_tokens,
-            }
-        }
-
-        try:
-            resp = requests.post(url, json=payload, timeout=self.config.llm.request_timeout)
-            resp.raise_for_status()
-            return resp.json().get("response", "").strip()
-        except requests.exceptions.ConnectionError:
-            logger.error("Cannot connect to Ollama. Is it running? Start with: ollama serve")
-            return "[ERROR: Ollama not running]"
-        except requests.exceptions.Timeout:
-            logger.error(f"Ollama request timed out after {self.config.llm.request_timeout}s")
-            return "[ERROR: Ollama timeout]"
-        except requests.exceptions.RequestException as e:
-            logger.error(f"Ollama API error: {e}")
-            return f"[ERROR: {e}]"
+        """Call the configured LLM. Raises src.llm.LLMError on failure."""
+        return self.llm.generate(prompt)
 
     # ─────────────────────────────────────────
     #  Reranker (Cross-Encoder)
@@ -84,17 +89,20 @@ class RAGPipeline:
             self._reranker = CrossEncoder(model_name)
         return self._reranker
 
-    def _rerank(self, query: str, texts: List[str], top_n: int) -> List[str]:
-        """Rerank text passages using cross-encoder scores."""
-        if not texts or top_n <= 0:
-            return texts
+    def _rerank(self, query: str, docs: List[Dict[str, Any]], top_n: int) -> List[Dict[str, Any]]:
+        """Rerank retrieved documents using cross-encoder scores."""
+        if not docs or top_n <= 0:
+            return docs
 
         reranker = self._get_reranker()
-        pairs = [[query, t] for t in texts]
-        scores = reranker.predict(pairs)
+        scores = reranker.predict([[query, d["text"]] for d in docs])
 
-        scored = sorted(zip(texts, scores), key=lambda x: x[1], reverse=True)
-        return [text for text, score in scored[:top_n]]
+        ranked = []
+        for d, s in sorted(zip(docs, scores), key=lambda x: x[1], reverse=True)[:top_n]:
+            d = dict(d)
+            d["rerank_score"] = float(s)
+            ranked.append(d)
+        return ranked
 
     # ─────────────────────────────────────────
     #  Multi-Query Decomposition
@@ -103,7 +111,7 @@ class RAGPipeline:
     def _decompose_query(self, query: str) -> List[str]:
         """
         Break a complex query into 2-3 simpler sub-queries using the LLM.
-        Falls back to the original query if decomposition fails.
+        Falls back to the original query if decomposition gives nothing usable.
         """
         prompt = (
             "Break the following complex question into 2-3 simpler sub-questions. "
@@ -112,8 +120,11 @@ class RAGPipeline:
             "Sub-questions:"
         )
         response = self._call_llm(prompt)
-        sub_queries = [line.strip() for line in response.split("\n")
-                       if line.strip() and not line.strip().startswith("[ERROR")]
+        sub_queries = []
+        for line in response.split("\n"):
+            line = re.sub(r"^\s*(?:[-*•]|\d+[.)])\s*", "", line).strip()
+            if line:
+                sub_queries.append(line)
         return sub_queries[:3] if sub_queries else [query]
 
     # ─────────────────────────────────────────
@@ -136,99 +147,77 @@ class RAGPipeline:
             "Answer:"
         )
 
+    def _generate(self, query: str, docs: List[Dict[str, Any]], timings: Dict[str, float]) -> str:
+        t0 = time.perf_counter()
+        prompt = self._format_rag_prompt(query, [d["text"] for d in docs])
+        answer = self._call_llm(prompt)
+        timings["generation_time"] = time.perf_counter() - t0
+        return answer
+
     # ─────────────────────────────────────────
     #  Retrieval Bundles
     # ─────────────────────────────────────────
 
     def _run_direct(self, query: str) -> Dict[str, Any]:
         """Bundle: Direct — No retrieval, LLM only."""
-        timings = {"classifier_time": 0.0, "retrieval_time": 0.0,
-                    "rerank_time": 0.0, "decompose_time": 0.0, "generation_time": 0.0}
-
-        t0 = time.perf_counter()
-        prompt = f"Answer the following question concisely.\n\nQuestion: {query}\n\nAnswer:"
-        answer = self._call_llm(prompt)
-        timings["generation_time"] = time.perf_counter() - t0
-
-        return {"answer": answer, "contexts": [], "timings": timings}
+        timings = _empty_timings()
+        answer = self._generate(query, [], timings)
+        return {"answer": answer, "docs": [], "timings": timings}
 
     def _run_light(self, query: str) -> Dict[str, Any]:
         """Bundle: Light — Top-3 retrieval, no reranking."""
-        timings = {"classifier_time": 0.0, "retrieval_time": 0.0,
-                    "rerank_time": 0.0, "decompose_time": 0.0, "generation_time": 0.0}
+        timings = _empty_timings()
+        cfg = self.config.retriever.bundles["light"]
 
-        # Retrieve
         t0 = time.perf_counter()
-        contexts = self.vector_store.search_texts(query, top_k=3)
+        docs = self.vector_store.search(query, top_k=cfg.top_k)
         timings["retrieval_time"] = time.perf_counter() - t0
 
-        # Generate
-        t0 = time.perf_counter()
-        prompt = self._format_rag_prompt(query, contexts)
-        answer = self._call_llm(prompt)
-        timings["generation_time"] = time.perf_counter() - t0
-
-        return {"answer": answer, "contexts": contexts, "timings": timings}
+        answer = self._generate(query, docs, timings)
+        return {"answer": answer, "docs": docs, "timings": timings}
 
     def _run_medium(self, query: str) -> Dict[str, Any]:
         """Bundle: Medium — Top-5 retrieval + reranking to top-3."""
-        timings = {"classifier_time": 0.0, "retrieval_time": 0.0,
-                    "rerank_time": 0.0, "decompose_time": 0.0, "generation_time": 0.0}
+        timings = _empty_timings()
+        cfg = self.config.retriever.bundles["medium"]
 
-        # Retrieve
         t0 = time.perf_counter()
-        contexts = self.vector_store.search_texts(query, top_k=5)
+        docs = self.vector_store.search(query, top_k=cfg.top_k)
         timings["retrieval_time"] = time.perf_counter() - t0
 
-        # Rerank
         t0 = time.perf_counter()
-        bundle_cfg = self.config.retriever.bundles["medium"]
-        contexts = self._rerank(query, contexts, top_n=bundle_cfg.rerank_top_n)
+        docs = self._rerank(query, docs, top_n=cfg.rerank_top_n)
         timings["rerank_time"] = time.perf_counter() - t0
 
-        # Generate
-        t0 = time.perf_counter()
-        prompt = self._format_rag_prompt(query, contexts)
-        answer = self._call_llm(prompt)
-        timings["generation_time"] = time.perf_counter() - t0
-
-        return {"answer": answer, "contexts": contexts, "timings": timings}
+        answer = self._generate(query, docs, timings)
+        return {"answer": answer, "docs": docs, "timings": timings}
 
     def _run_heavy(self, query: str) -> Dict[str, Any]:
         """Bundle: Heavy — Multi-query decomposition + top-10 retrieval + reranking to top-5."""
-        timings = {"classifier_time": 0.0, "retrieval_time": 0.0,
-                    "rerank_time": 0.0, "decompose_time": 0.0, "generation_time": 0.0}
+        timings = _empty_timings()
+        cfg = self.config.retriever.bundles["heavy"]
 
-        # Decompose
         t0 = time.perf_counter()
         sub_queries = self._decompose_query(query)
         timings["decompose_time"] = time.perf_counter() - t0
 
         # Retrieve for each sub-query and deduplicate
         t0 = time.perf_counter()
-        all_contexts = []
-        seen = set()
+        all_docs, seen = [], set()
         for sq in sub_queries:
-            docs = self.vector_store.search_texts(sq, top_k=10)
-            for doc in docs:
-                if doc not in seen:
-                    seen.add(doc)
-                    all_contexts.append(doc)
+            for doc in self.vector_store.search(sq, top_k=cfg.top_k):
+                if doc["text"] not in seen:
+                    seen.add(doc["text"])
+                    all_docs.append(doc)
         timings["retrieval_time"] = time.perf_counter() - t0
 
-        # Rerank
         t0 = time.perf_counter()
-        bundle_cfg = self.config.retriever.bundles["heavy"]
-        contexts = self._rerank(query, all_contexts, top_n=bundle_cfg.rerank_top_n)
+        docs = self._rerank(query, all_docs, top_n=cfg.rerank_top_n)
         timings["rerank_time"] = time.perf_counter() - t0
 
-        # Generate
-        t0 = time.perf_counter()
-        prompt = self._format_rag_prompt(query, contexts)
-        answer = self._call_llm(prompt)
-        timings["generation_time"] = time.perf_counter() - t0
-
-        return {"answer": answer, "contexts": contexts, "timings": timings}
+        answer = self._generate(query, docs, timings)
+        return {"answer": answer, "docs": docs, "timings": timings,
+                "sub_queries": sub_queries, "candidates": len(all_docs)}
 
     # ─────────────────────────────────────────
     #  Public Interface
@@ -245,20 +234,39 @@ class RAGPipeline:
         """
         Process a query through the specified retrieval bundle.
 
-        Args:
-            query: The user's question.
-            bundle: One of 'direct', 'light', 'medium', 'heavy'.
-
-        Returns:
-            Dict with keys: 'answer', 'contexts' (List[str]), 'timings' (Dict[str, float])
+        Returns a dict with:
+          answer     (str)
+          contexts   (List[str])  passage texts given to the LLM
+          docs       (List[dict]) passages with id/title/text/score
+          timings    (Dict[str, float]) seconds per component
+          llm_calls  (int)
+          bundle     (str)
+          sub_queries (heavy only)
+          fallback   (bool) True if the answer came from the LLM's own knowledge
+          grounded_answer (str, only when fallback) the original document-only reply
+        Raises src.llm.LLMError if the LLM call fails.
         """
         method_name = self._BUNDLE_METHODS.get(bundle)
         if method_name is None:
             logger.warning(f"Unknown bundle '{bundle}', defaulting to 'medium'")
-            method_name = "_run_medium"
+            bundle, method_name = "medium", "_run_medium"
 
-        method = getattr(self, method_name)
-        return method(query)
+        calls_before = self.llm.calls
+        result = getattr(self, method_name)(query)
+
+        result["fallback"] = False
+        if self.fallback_to_llm and result["docs"] and is_refusal(result["answer"]):
+            t0 = time.perf_counter()
+            fallback_answer = self._call_llm(self._format_rag_prompt(query, []))
+            result["timings"]["fallback_time"] = time.perf_counter() - t0
+            result["grounded_answer"] = result["answer"]
+            result["answer"] = fallback_answer
+            result["fallback"] = True
+
+        result["contexts"] = [d["text"] for d in result["docs"]]
+        result["llm_calls"] = self.llm.calls - calls_before
+        result["bundle"] = bundle
+        return result
 
     # Backward-compatible alias
     def generate(self, query: str, bundle: str) -> Dict[str, Any]:

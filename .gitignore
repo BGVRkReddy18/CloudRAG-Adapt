@@ -26,12 +26,16 @@ Thumbs.db
 # Docker
 ollama-data/
 
-# Intermediate/backup results (keep results_final_500 for webapp)
+# Intermediate/backup results (results_final_500 is kept for reference)
 results/
 results_pilot_20/
 results_backup_70/
 results_final_200/
 
-# Keep these for webapp deployment:
-# !results_final_500/
-# !models/
+# app_data/ (index, classifier.json, demo questions) IS committed — the web app needs it.
+# Secrets — never commit API keys
+.env
+.streamlit/secrets.toml
+
+# Archived dashboard bytecode
+webapp/old_dashboard/utils/__pycache__/

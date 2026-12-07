@@ -27,10 +27,10 @@ class ProjectConfig:
 
     def __post_init__(self):
         self.data_dir = self.data_dir or os.path.join(self.project_root, "data")
-        self.results_dir = self.results_dir or os.path.join(self.project_root, "results_final_200")
+        self.results_dir = self.results_dir or os.path.join(self.project_root, "results")
         self.index_dir = self.index_dir or os.path.join(self.project_root, "index")
         self.models_dir = self.models_dir or os.path.join(self.project_root, "models")
-        self.figures_dir = self.figures_dir or os.path.join(self.project_root, "results_final_200", "figures")
+        self.figures_dir = self.figures_dir or os.path.join(self.project_root, "results", "figures")
 
     def ensure_dirs(self):
         """Create all project directories if they don't exist."""
@@ -75,11 +75,29 @@ class RetrieverConfig:
     })
 
 
+def _default_llm_provider() -> str:
+    return os.environ.get("LLM_PROVIDER", "ollama").lower()
+
+
+def _default_llm_model() -> str:
+    if os.environ.get("LLM_MODEL"):
+        return os.environ["LLM_MODEL"]
+    # Research runs used phi3:mini on Ollama. The web app uses Groq; Groq shut
+    # down llama-3.1-8b-instant on 2026-08-16 and recommends openai/gpt-oss-20b.
+    return "openai/gpt-oss-20b" if _default_llm_provider() == "groq" else "phi3:mini"
+
+
 @dataclass
 class LLMConfig:
-    """LLM (Ollama) configuration. Defaults to phi3:mini for M1 Air 8GB."""
-    model_name: str = "phi3:mini"
-    base_url: str = "http://localhost:11434"
+    """
+    LLM configuration.
+      LLM_PROVIDER=ollama (default) -> local Ollama, phi3:mini (research setup)
+      LLM_PROVIDER=groq             -> Groq API, openai/gpt-oss-20b (web app)
+      LLM_MODEL overrides the model name for either provider.
+    """
+    provider: str = field(default_factory=_default_llm_provider)
+    model_name: str = field(default_factory=_default_llm_model)
+    base_url: str = field(default_factory=lambda: os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"))
     temperature: float = 0.1
     max_tokens: int = 512
     request_timeout: int = 120  # seconds
@@ -124,6 +142,7 @@ class CloudRAGConfig:
             "embedding_dim": self.embedding.dimension,
             "chunk_size": self.chunking.chunk_size,
             "chunk_overlap": self.chunking.chunk_overlap,
+            "llm_provider": self.llm.provider,
             "llm_model": self.llm.model_name,
             "llm_base_url": self.llm.base_url,
             "llm_temperature": self.llm.temperature,
