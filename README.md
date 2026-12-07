@@ -43,7 +43,7 @@ complex a question is and sends it to one of four retrieval depths:
 
 | Route | Question | Expected answer |
 |---|---|---|
-| 🟢 Direct | who sings only love can break your heart | Neil Young |
+| 🟢 Direct | which domain of life are humans members of | Eukarya |
 | 🔵 Light | who sang the end of the world as we know it | R.E.M. |
 | 🟡 Medium | Who is older, Ferdi Taygan or Mahesh Bhupathi? | Ferdi Taygan |
 | 🔴 Heavy | Blinding Edge Pictures produced which 2000 film starring Bruce Willis? | Unbreakable |
