@@ -282,7 +282,7 @@ with tab_ask:
         qcols = st.columns(4)
         for col, (bundle, q, _) in zip(qcols, QUICK_TRY):
             col.button(f"{ {'direct': '🟢', 'light': '🔵', 'medium': '🟡', 'heavy': '🔴'}[bundle] } "
-                       f"{ui.ROUTES[bundle]['name']} example", key=f"quick_{bundle}",
+                       f"{ui.ROUTES[bundle]['name']}", key=f"quick_{bundle}",
                        on_click=_quick, args=(q,), help=q)
         c1, c2 = st.columns([4, 1])
         with c1:
