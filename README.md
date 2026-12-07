@@ -139,7 +139,6 @@ I'm listing these openly; fixing them is the next step of the research:
 - **Train/test overlap.** The classifier was trained on all labelled queries, including the evaluation set.
 - **Resource measurement** covers the Python process only; the Ollama LLM server was a separate process.
 
-The earlier results dashboard is archived in `webapp/old_dashboard/` for reference.
 
 ## License
 

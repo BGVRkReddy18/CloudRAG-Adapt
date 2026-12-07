@@ -3,7 +3,7 @@ Resource Monitor for CloudRAG-Adapt.
 
 Measures per-query CPU time, memory usage, and wall-clock time using psutil.
 Designed for single-process monitoring on M1 MacBook Air.
-For containerized experiments, Docker/cAdvisor metrics supplement this.
+It measures the Python process only; an LLM server running as a separate process is not included.
 """
 
 import os

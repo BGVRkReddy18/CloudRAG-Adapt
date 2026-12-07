@@ -36,7 +36,7 @@ MAX_QUESTIONS_PER_MINUTE = 6  # per browser session; protects the free API quota
 GITHUB_URL = "https://github.com/BGVRkReddy18/CloudRAG-Adapt"
 
 # One verified example per route: the classifier sent each of these to this
-# route in the original experiments (results_final_500/P1-Adaptive.csv).
+# route in the original 500-query experiment run.
 QUICK_TRY = [
     ("direct", "who sings only love can break your heart", "Neil Young"),
     ("light", "who sang the end of the world as we know it", "R.E.M."),
