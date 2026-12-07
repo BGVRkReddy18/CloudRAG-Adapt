@@ -35,6 +35,16 @@ MAX_QUESTION_CHARS = 300
 MAX_QUESTIONS_PER_MINUTE = 6  # per browser session; protects the free API quota
 GITHUB_URL = "https://github.com/BGVRkReddy18/CloudRAG-Adapt"
 
+# One verified example per route: the classifier sent each of these to this
+# route in the original experiments (results_final_500/P1-Adaptive.csv).
+QUICK_TRY = [
+    ("direct", "who sings only love can break your heart", "Neil Young"),
+    ("light", "who sang the end of the world as we know it", "R.E.M."),
+    ("medium", "Who is older, Ferdi Taygan or Mahesh Bhupathi?", "Ferdi Taygan"),
+    ("heavy", "Blinding Edge Pictures produced which 2000 film starring Bruce Willis?", "Unbreakable"),
+]
+TYPE_LABEL = {"simple": "General", "comparison": "Comparison", "bridge": "Multi-step"}
+
 st.set_page_config(page_title="CloudRAG-Adapt · Adaptive RAG demo", page_icon="🔀", layout="wide")
 ui.inject_css()
 
@@ -228,6 +238,8 @@ def render_compare(r: dict):
 
 examples = load_examples()
 expected_by_q = {e["question"]: e["answer"] for e in examples}
+expected_by_q.update({q: a for _, q, a in QUICK_TRY})
+type_by_q = {e["question"]: TYPE_LABEL.get(e.get("type"), "") for e in examples}
 
 ui.hero(count_passages(), len(examples), f"{MODEL} · {PROVIDER.title()}")
 
@@ -248,6 +260,10 @@ with tab_ask:
     def _pick_random():
         st.session_state["question"] = random.choice(examples)["question"]
 
+    def _quick(question: str):
+        st.session_state["question"] = question
+        st.session_state["mode"] = "Adaptive"
+
     def _pick_example():
         choice = st.session_state.get("example_choice")
         if choice and choice != "—":
@@ -255,16 +271,24 @@ with tab_ask:
 
     with st.container(border=True):
         mode = st.radio(
-            "Mode",
+            "Mode", key="mode",
+            options=
             ["Adaptive", "Compare with always-heavy", "Choose depth manually"],
             horizontal=True,
             help="Adaptive: the classifier picks the route. Compare: runs adaptive and the heavy pipeline side by side. "
                  "Manual: you pick the route.",
         )
-        c1, c2 = st.columns([5, 1])
+        st.caption("Quick try — one question for each route:")
+        qcols = st.columns(4)
+        for col, (bundle, q, _) in zip(qcols, QUICK_TRY):
+            col.button(f"{ {'direct': '🟢', 'light': '🔵', 'medium': '🟡', 'heavy': '🔴'}[bundle] } "
+                       f"{ui.ROUTES[bundle]['name']} example", key=f"quick_{bundle}",
+                       on_click=_quick, args=(q,), help=q)
+        c1, c2 = st.columns([4, 1])
         with c1:
             st.selectbox("Example questions — each has a known answer from the dataset",
                          ["—"] + [e["question"] for e in examples[:80]],
+                         format_func=lambda q: q if q == "—" else f"[{type_by_q.get(q, '')}]  {q}",
                          key="example_choice", on_change=_pick_example)
         with c2:
             st.write("")

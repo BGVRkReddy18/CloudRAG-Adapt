@@ -39,3 +39,6 @@ results_final_200/
 
 # Archived dashboard bytecode
 webapp/old_dashboard/utils/__pycache__/
+
+# Source files used to render README images
+docs/_*.html

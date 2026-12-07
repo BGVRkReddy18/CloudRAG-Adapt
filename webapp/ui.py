@@ -203,7 +203,7 @@ def pipeline(res: dict, route: Optional[dict], compact: bool = False):
         ("2 · Split", "Sub-Qs" if compact else "Sub-questions", b == "heavy", t.get("decompose_time", 0.0)),
         ("3 · Retrieve", (f"Top-{k}" if compact else f"Top-{k} search") if k else "Search", b != "direct", t.get("retrieval_time", 0.0)),
         ("4 · Rerank", "Rerank" if compact else "Cross-encoder", b in ("medium", "heavy"), t.get("rerank_time", 0.0)),
-        ("5 · Generate", ("LLM + fallback" if compact else "LLM answer + fallback") if res.get("fallback")
+        ("5 · Generate", ("LLM ×2" if compact else "LLM answer + fallback") if res.get("fallback")
          else ("LLM" if compact else "LLM answer"), True, t.get("generation_time", 0.0) + t.get("fallback_time", 0.0)),
     ]
     parts = []

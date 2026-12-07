@@ -2,7 +2,14 @@
 
 **Query-complexity-aware retrieval for RAG: spend heavy retrieval only on questions that need it.**
 
-🔗 **Live demo:** _add your Streamlit link here after deploying_
+🔗 **Live demo: [cloudrag-adapt.streamlit.app](https://cloudrag-adapt.streamlit.app/)**  
+_(free hosting: if the app has been idle it may take about a minute to wake up)_
+
+![Compare mode: adaptive routing vs. always-heavy on a real question](docs/demo_compare.png)
+<sub>Compare mode on the live app. The classifier sent this comparison question to the Medium route,
+which was 45% faster than the heavy pipeline. Medium's top passages missed one of the two players, so
+the app fell back to the model's own knowledge and labelled the answer as unverified; the heavy route
+found both passages and answered from sources.</sub>
 
 Most RAG systems run the same pipeline for every question. A simple question like
 *"What is the capital of Japan?"* gets the same retrieval, reranking and multi-step
@@ -26,8 +33,26 @@ complex a question is and sends it to one of four retrieval depths:
 - Example questions come with the dataset's expected answer, so you can check correctness.
 - **Pipeline view:** the five steps (classify → split → retrieve → rerank → generate) light up only when the route uses them, with the time for each.
 - **Session history:** every question you ask, its route, time, LLM calls and whether it matched the expected answer.
+- **Smart fallback:** if the retrieved passages don't contain the answer, the app asks the LLM again without
+  them and clearly labels the reply *"from the model's own knowledge, not verified by sources"*. Answers that
+  come from the passages get a green *grounded* label. (Research runs keep this off, so experiments stay strictly grounded.)
+- **Free-tier safeguards:** cached answers for repeated questions, a per-visitor limit of 6 questions a minute,
+  and friendly messages when the LLM API's rate limit is reached.
+
+### Try these questions
+
+| Route | Question | Expected answer |
+|---|---|---|
+| 🟢 Direct | who sings only love can break your heart | Neil Young |
+| 🔵 Light | who sang the end of the world as we know it | R.E.M. |
+| 🟡 Medium | Who is older, Ferdi Taygan or Mahesh Bhupathi? | Ferdi Taygan |
+| 🔴 Heavy | Blinding Edge Pictures produced which 2000 film starring Bruce Willis? | Unbreakable |
+
+The app has one-click buttons for these, plus 525 more HotpotQA questions whose supporting passages are all in the index.
 
 ## Architecture
+
+![How the routes work](docs/how_it_works.png)
 
 ```mermaid
 flowchart LR
@@ -38,7 +63,9 @@ flowchart LR
     C -->|Multi-hop| H[Heavy: decompose + top-10 + rerank]
     L & M & H --> R[(FAISS index<br/>all-MiniLM-L6-v2)]
     D & L & M & H --> G[LLM<br/>Groq gpt-oss-20b or local Ollama]
-    G --> A[Answer + sources + timings]
+    G --> F{Answer found<br/>in passages?}
+    F -->|yes| A[Grounded answer + sources + timings]
+    F -->|no| FB[Ask LLM without passages<br/>label as unverified] --> A
 ```
 
 ## Tech stack
@@ -49,14 +76,16 @@ flowchart LR
 | Embeddings & search | sentence-transformers `all-MiniLM-L6-v2`, FAISS (cosine / inner product) |
 | Reranker | cross-encoder `ms-marco-MiniLM-L6-v2` |
 | LLM | Groq API `openai/gpt-oss-20b` (demo) · Ollama `phi3:mini` (local research runs) |
-| App & hosting | Streamlit, Streamlit Community Cloud |
+| App & hosting | Streamlit (custom HTML/CSS components), Streamlit Community Cloud |
 | Data | HotpotQA (multi-hop) and NQ-Open (single-hop); 5,000 Wikipedia passages indexed |
 
 ## Project structure
 
 ```
 CloudRAG-Adapt/
-├── webapp/streamlit_app.py   # the live demo
+├── webapp/streamlit_app.py   # the live demo (logic)
+├── webapp/ui.py              # the demo's visual components (HTML/CSS)
+├── run_local.sh              # one-command local setup and launch
 ├── app_data/                 # what the demo needs: FAISS index, passages, classifier.json, example questions
 ├── src/
 │   ├── classifier.py         # complexity classifier (train with sklearn, run with NumPy)
